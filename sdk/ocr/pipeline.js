@@ -12,6 +12,7 @@ import { cropQuad } from './crop.js';
 import { planBatches, batchWidth, writeStrip, ctcDecode } from './rec.js';
 import { boundingBox, cleanLine, pageText } from './order.js';
 import { checkClasses } from './dict.js';
+import { planTiles, tileOf, keepsLine, shiftPoints } from './tiles.js';
 
 /**
  * @typedef {{ xmin: number, ymin: number, xmax: number, ymax: number }} Box
@@ -195,16 +196,47 @@ export async function ocrPage(models, img, { minScore = 0.5, scale = 1, maxBatch
     const margin = best.deg === 0 && deg === 180 ? BETTER_BY : (best.deg === 0 ? -BETTER_BY : BETTER_BY);
     if (stats.chars && stats.meanScore > best.stats.meanScore + margin) best = { deg, strips, stats };
   }
-  // Order the lines where they read upright, then put them back on the page as given.
+  return { ...pageLines(best.strips, best.deg, img, { minScore, scale }), orientation: best.deg, meanScore: Math.round(best.stats.meanScore * 1e4) / 1e4 };
+}
+
+/**
+ * The strips of a reading as the lines of the page: those under `minScore`
+ * dropped, ordered where they read upright (turned `deg` degrees), then put
+ * back on the page as given and scaled by `scale`.
+ */
+function pageLines(strips, deg, img, { minScore, scale }) {
   const lines = [];
-  for (const r of best.strips) {
+  for (const r of strips) {
     if (!r.text || r.score < minScore) continue;
     lines.push({ text: r.text, score: Math.round(r.score * 1e4) / 1e4, box: boundingBox(r.points), points: r.points });
   }
   const page = pageText(lines);
   const out = page.lines.map(l => {
-    const polygon = l.points.map(p => unturn(p, best.deg, img.width, img.height)).map(([x, y]) => [Math.round(x * scale), Math.round(y * scale)]);
+    const polygon = l.points.map(p => unturn(p, deg, img.width, img.height)).map(([x, y]) => [Math.round(x * scale), Math.round(y * scale)]);
     return { text: l.text, score: l.score, box: boundingBox(polygon), polygon };
   });
-  return { text: page.text, lines: out, orientation: best.deg, meanScore: Math.round(best.stats.meanScore * 1e4) / 1e4 };
+  return { text: page.text, lines: out };
+}
+
+/**
+ * OCR of a page longer than the detector takes, in tiles at its own resolution
+ * (tiles.js): each tile read as it is (no turning), each line kept from the one
+ * tile where it is furthest from a cut, then all of them in reading order. A
+ * page that fits is one tile.
+ * @param {OcrModels} models
+ * @param {{ width: number, height: number, data: Uint8ClampedArray|Uint8Array }} img RGBA
+ * @param {{ minScore?: number, scale?: number, maxBatch?: number, tile?: number }} [opts]
+ * @returns {Promise<{ text: string, lines: OcrLine[], orientation: 0, meanScore: number, tiles: number }>}
+ */
+export async function ocrTiles(models, img, { minScore = 0.5, scale = 1, maxBatch = 1, tile } = {}) {
+  const plan = planTiles(img.width, img.height, tile ? { tile } : {});
+  const strips = [];
+  for (let i = 0; i < plan.spans.length; i++) {
+    for (const s of await readStrips(models, tileOf(img, plan, i), maxBatch)) {
+      const points = shiftPoints(s.points, plan, i);
+      if (keepsLine({ points }, plan, i)) strips.push({ ...s, points });
+    }
+  }
+  const stats = readingStats(strips);
+  return { ...pageLines(strips, 0, img, { minScore, scale }), orientation: 0, meanScore: Math.round(stats.meanScore * 1e4) / 1e4, tiles: plan.spans.length };
 }

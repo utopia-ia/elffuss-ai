@@ -8,7 +8,7 @@
 // load and run with its test hooks.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ocrPage } from '../../sdk/ocr/pipeline.js';
+import { ocrPage, ocrTiles } from '../../sdk/ocr/pipeline.js';
 import { ctcVocabulary } from '../../sdk/ocr/dict.js';
 
 const CHARS = [...'abcdefghijklmnopqrstuvwxyzáéíóúñ¿?!.,', ...Array.from({ length: 80 }, (_, i) => String.fromCharCode(0x4e00 + i))];
@@ -77,6 +77,16 @@ function page(width = 800, height = 400) {
 
 const models = rec => ({ det: fakeDet(), rec, Tensor, cfg: { det: { thresh: 0.2, boxThresh: 0.45, maxCandidates: 1000, unclipRatio: 1.4, mean: [0.485, 0.456, 0.406], std: [0.229, 0.224, 0.225], scale: 1 / 255, bgr: true, limitSideLen: 736, maxSideLimit: 4000, multiple: 32, minSize: 3 }, rec: { height: 48, width: 320, maxWidth: 3200, bgr: true } }, vocab: VOCAB });
 
+/** A tall white page with dark bars at the given rows (long ones read «hola mundo», short ones «sí»). */
+function tallPage(width, height, bars) {
+  const data = new Uint8ClampedArray(width * height * 4).fill(255);
+  for (const [x0, y0, x1, y1] of bars) for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) data.fill(0, (y * width + x) * 4, (y * width + x) * 4 + 3);
+  return { width, height, data };
+}
+// Tiles of 800 × 9000: [0,4000] [2500,6500] [5000,9000], cut at 3250 and 5750. The third bar crosses the first
+// tile's bottom edge; the second sits in the band the first two tiles share.
+const TALL_BARS = [[40, 60, 560, 100], [40, 3200, 140, 3240], [40, 3985, 560, 4025], [40, 8800, 140, 8840]];
+
 test('one page: two boxes, read one strip per run, in reading order', async () => {
   const rec = fakeRec();
   const r = await ocrPage(models(rec), page());
@@ -131,6 +141,24 @@ test('turning a page: pixels go where a clockwise turn puts them, and points com
     }
   }
   assert.deepEqual(unturn([4, 5], 0, W, H), [4, 5]);
+});
+
+test('a long page in tiles: every line once, whole, in reading order, in the page\'s pixels', async () => {
+  const rec = fakeRec();
+  const p = tallPage(800, 9000, TALL_BARS);
+  const r = await ocrTiles(models(rec), p);
+  assert.equal(r.tiles, 3);
+  assert.equal(r.text, 'hola mundo\nsí\nhola mundo\nsí');
+  assert.equal(r.orientation, 0);
+  const ys = r.lines.map(l => Math.round((l.box.ymin + l.box.ymax) / 2));
+  for (const [i, [, y0, , y1]] of TALL_BARS.entries()) assert.ok(Math.abs(ys[i] - (y0 + y1) / 2) <= 4, `line ${i} at ${ys[i]}, its bar at ${(y0 + y1) / 2}`);
+  // The bar cut by the first tile is read from the second, whole: as wide as the other long bar.
+  const w = l => l.box.xmax - l.box.xmin;
+  assert.ok(Math.abs(w(r.lines[2]) - w(r.lines[0])) <= 2, `${w(r.lines[2])} vs ${w(r.lines[0])}`);
+  // Read in one piece, shrunk to 4000, the same page loses the short bars' height (the comparison the tiles avoid).
+  const one = await ocrTiles(models(fakeRec()), tallPage(800, 3000, [[40, 60, 560, 100]]));
+  assert.equal(one.tiles, 1);
+  assert.equal(one.text, 'hola mundo');
 });
 
 test('which orientations a first reading asks for', async () => {
@@ -192,6 +220,24 @@ test('task: load reads both models and both settings files; run gives text, line
   assert.equal(out.value.text, 'hola mundo\nsí');
   assert.deepEqual([out.value.width, out.value.height, out.value.device], [800, 400, 'wasm']);
   assert.ok(reports.includes('running') && reports.includes('done') && reports.includes('loading'));
+  await impl.dispose(state);
+});
+
+test('task: a page longer than 4000 is read in tiles at its own size; the result has its Markdown', async () => {
+  const impl = await import('../../sdk/ocr/impl.js');
+  const { ctx } = fakeContext();
+  const state = await impl.load(ctx);
+  const p = tallPage(800, 9000, TALL_BARS);
+  const out = await impl.run(state, new ImageData(p.data, p.width, p.height), {}, ctx);
+  assert.equal(out.value.tiles, 3);
+  assert.equal(out.value.text, 'hola mundo\nsí\nhola mundo\nsí');
+  assert.deepEqual([out.value.width, out.value.height], [800, 9000]);
+  assert.equal(typeof out.value.markdown, 'string');
+  assert.ok(out.value.markdown.includes('hola mundo') && out.value.markdown.includes('sí'), out.value.markdown);
+  const small = page();
+  const one = await impl.run(state, new ImageData(small.data, small.width, small.height), {}, ctx);
+  assert.equal(one.value.tiles, 1);
+  assert.equal(one.value.markdown, 'hola mundo\nsí');
   await impl.dispose(state);
 });
 
