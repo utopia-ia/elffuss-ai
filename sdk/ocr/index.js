@@ -11,7 +11,7 @@
 //
 //   import { Ocr } from '@elffuss/ai/ocr';
 //   const reader = new Ocr({ device: 'auto' });
-//   const { text, lines } = await reader.run(file);
+//   const { text, lines, markdown } = await reader.run(file);
 //   await reader.dispose();
 
 import { Task, oneShot } from '../core/task.js';
@@ -23,18 +23,24 @@ import { Task, oneShot } from '../core/task.js';
  *   One line of text: what it says, the recogniser's mean confidence (0-1), its
  *   box, and its four corners (top-left, top-right, bottom-right, bottom-left).
  * @typedef {{ text: string, lines: OcrLine[], width: number, height: number, device: 'webgpu'|'wasm',
- *   orientation: 0|90|180|270, lowConfidence: boolean }} OcrResult
+ *   orientation: 0|90|180|270, lowConfidence: boolean, markdown: string, tiles: number }} OcrResult
  *   The page text (rows top to bottom, a row's lines joined with a space), the
  *   lines in reading order, the input's size and the backend that read it.
  *   `orientation`: how many degrees, clockwise, the page was turned to read it
  *   (a scan fed sideways or upside down; the boxes are still in the pixels of
  *   the input as given). `lowConfidence`: the recogniser's mean score over the
- *   page's characters is low, so the text may have mistakes.
- * @typedef {{ signal?: AbortSignal, maxSide?: number, minScore?: number, orient?: boolean }} OcrRunOptions
- *   `maxSide` scales a larger input down before reading it (at most 4000, the
- *   detector's limit; boxes are still given in the input's pixels); `minScore`
- *   drops lines the recogniser is less sure of (0.5 by default); `orient: false`
- *   reads the page only as it is given.
+ *   page's characters is low, so the text may have mistakes. `markdown`: the
+ *   page as Markdown (markdown.js: lines in reading order, paragraphs, headings,
+ *   lists and tables from where the lines are); empty without text. `tiles`: in
+ *   how many pieces it was read (a page longer than 4000 pixels is read in
+ *   pieces at its own resolution instead of shrunk; such a page is read as it
+ *   is given, never turned).
+ * @typedef {{ signal?: AbortSignal, maxSide?: number, minScore?: number, orient?: boolean, tiles?: boolean }} OcrRunOptions
+ *   `maxSide` scales a larger input down before reading it, in one piece (at
+ *   most 4000, the detector's limit; boxes are still given in the input's
+ *   pixels); `minScore` drops lines the recogniser is less sure of (0.5 by
+ *   default); `orient: false` reads the page only as it is given; `tiles: false`
+ *   reads a long page shrunk to 4000 in one piece, as `maxSide: 4000` does.
  */
 
 /**
@@ -63,3 +69,6 @@ export const ocr = oneShot(Ocr);
  * spaces, trimmed lines) and `characterErrorRate(hypothesis, reference)`.
  */
 export { normalizeText, characterErrorRate } from './order.js';
+
+/** The Markdown of a page from its lines (what `run` gives as `markdown`), for lines kept or edited apart. */
+export { pageMarkdown } from './markdown.js';

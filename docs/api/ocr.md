@@ -258,6 +258,25 @@ and still a refusal (too-large) for a picture that would only exhaust memory.
 
 Below this mean score of a page's characters, its result says it was read with low confidence.
 
+### `MAX_TILED_SIDE`
+
+A page longer than MAX_SIDE is read in tiles at its own resolution (tiles.js), up to this long side and this many
+pixels (a long screenshot, a scroll of a letter): past them it is brought down to fit, never below MAX_SIDE.
+
+### `readingPlan(width, height, opts = {})`
+
+How to read an input of `width` × `height`: the long side to decode it at and whether in tiles. A caller's
+`maxSide`, or `tiles: false`, reads it in one piece as before; so does a page whose short side is over MAX_SIDE
+(the detector would shrink each tile anyway).
+
+| Parameter | Type | |
+|---|---|---|
+| `width` | `number` |  |
+| `height` | `number` |  |
+| `[opts]` | `{ maxSide?: number, tiles?: boolean }` |  |
+
+Returns `{ maxSide: number, tiled: boolean }`.
+
 ### `load(ctx)`
 
 | Parameter | Type | |
@@ -270,7 +289,7 @@ Below this mean score of a page's characters, its result says it was read with l
 |---|---|---|
 | `state` | `{ ort: any, det: any, rec: any, cfg: object, vocab: string[] }` |  |
 | `input` | `Blob\|ImageBitmap\|ImageData` |  |
-| `opts` | `{ maxSide?: number, minScore?: number, orient?: boolean, test?: { failRun?: boolean } \| null }` |  |
+| `opts` | `{ maxSide?: number, minScore?: number, orient?: boolean, tiles?: boolean, test?: { failRun?: boolean } \| null }` |  |
 | `ctx` | `import('../core/task-runtime.js').TaskContext` |  |
 
 ## `sdk/ocr/index.js`
@@ -296,23 +315,62 @@ One line of text: what it says, the recogniser's mean confidence (0-1), its box,
 ### Type `OcrResult`
 
 ```ts
-{ text: string, lines: OcrLine[], width: number, height: number, device: 'webgpu'|'wasm', orientation: 0|90|180|270, lowConfidence: boolean }
+{ text: string, lines: OcrLine[], width: number, height: number, device: 'webgpu'|'wasm', orientation: 0|90|180|270, lowConfidence: boolean, markdown: string, tiles: number }
 ```
 
-The page text (rows top to bottom, a row's lines joined with a space), the lines in reading order, the input's size and the backend that read it. `orientation`: how many degrees, clockwise, the page was turned to read it (a scan fed sideways or upside down; the boxes are still in the pixels of the input as given). `lowConfidence`: the recogniser's mean score over the page's characters is low, so the text may have mistakes.
+The page text (rows top to bottom, a row's lines joined with a space), the lines in reading order, the input's size and the backend that read it. `orientation`: how many degrees, clockwise, the page was turned to read it (a scan fed sideways or upside down; the boxes are still in the pixels of the input as given). `lowConfidence`: the recogniser's mean score over the page's characters is low, so the text may have mistakes. `markdown`: the page as Markdown (markdown.js: lines in reading order, paragraphs, headings, lists and tables from where the lines are); empty without text. `tiles`: in how many pieces it was read (a page longer than 4000 pixels is read in pieces at its own resolution instead of shrunk; such a page is read as it is given, never turned).
 
 ### Type `OcrRunOptions`
 
 ```ts
-{ signal?: AbortSignal, maxSide?: number, minScore?: number, orient?: boolean }
+{ signal?: AbortSignal, maxSide?: number, minScore?: number, orient?: boolean, tiles?: boolean }
 ```
 
-`maxSide` scales a larger input down before reading it (at most 4000, the detector's limit; boxes are still given in the input's pixels); `minScore` drops lines the recogniser is less sure of (0.5 by default); `orient: false` reads the page only as it is given.
+`maxSide` scales a larger input down before reading it, in one piece (at most 4000, the detector's limit; boxes are still given in the input's pixels); `minScore` drops lines the recogniser is less sure of (0.5 by default); `orient: false` reads the page only as it is given; `tiles: false` reads a long page shrunk to 4000 in one piece, as `maxSide: 4000` does.
 
 ### `ocr`
 
 Read one image: load, run once, dispose. Options of the task (`device`,
 `onProgress`, `signal`…) and of the run (`maxSide`, `minScore`) in one object.
+
+## `sdk/ocr/markdown.js`
+
+The lines of one page as Markdown, built only from what the recogniser read and where: one line of text per row, in reading order; a blank line where the page leaves a clearly wider gap than between its other rows (a new paragraph); a row much taller than the others as a heading; a row that starts with a bullet sign (•, ★, ✓, a dash…) as a list item, and a ticked or empty box as a task; rows split into the same number of cells in the same columns, two or more in a row, as a table. The words are those of the page text: only a bullet sign becomes the list mark it stands for.
+
+### `HEADING_RATIO`
+
+A row at least this many times taller than the page's usual row is a heading.
+
+### `CELL_GAP`
+
+Two boxes of a row further apart than this many row heights are two cells.
+
+### `PARAGRAPH_RATIO`
+
+A gap between rows this many times the usual one (and at least PARAGRAPH_MIN row heights) starts a paragraph.
+
+### `escapeStart(text)`
+
+Escape what would turn read text into markup at the start of a line (a `#`, a `>`, a `+ `).
+
+### `rowShape(row)`
+
+One row of a page: its boxes left to right, grouped into cells where they
+stand clearly apart.
+
+| Parameter | Type | |
+|---|---|---|
+| `row` | `{ text: string, box: { xmin: number, ymin: number, xmax: number, ymax: number } }[]` |  |
+
+### `pageMarkdown(lines)`
+
+The page as Markdown.
+
+| Parameter | Type | |
+|---|---|---|
+| `lines` | `{ text: string, box: { xmin: number, ymin: number, xmax: number, ymax: number } }[]` | the page's lines (an OcrResult's `lines`), in any order |
+
+Returns `string`: empty for a page without text
 
 ## `sdk/ocr/order.js`
 
@@ -474,6 +532,21 @@ and the boxes are always in the pixels of the page as given.
 
 Returns `Promise<{ text: string, lines: OcrLine[], orientation: 0\|90\|180\|270, meanScore: number }>`.
 
+### `ocrTiles(models, img, { minScore = 0.5, scale = 1, maxBatch = 1, tile } = {})`
+
+OCR of a page longer than the detector takes, in tiles at its own resolution
+(tiles.js): each tile read as it is (no turning), each line kept from the one
+tile where it is furthest from a cut, then all of them in reading order. A
+page that fits is one tile.
+
+| Parameter | Type | |
+|---|---|---|
+| `models` | `OcrModels` |  |
+| `img` | `{ width: number, height: number, data: Uint8ClampedArray\|Uint8Array }` | RGBA |
+| `[opts]` | `{ minScore?: number, scale?: number, maxBatch?: number, tile?: number }` |  |
+
+Returns `Promise<{ text: string, lines: OcrLine[], orientation: 0, meanScore: number, tiles: number }>`.
+
 ## `sdk/ocr/rec.js`
 
 Text recognition around the PP-OCR CTC recogniser: strips are grouped by shape into batches, each strip is resized to the model's height keeping its shape (padded on the right up to the batch width, at least 320 at height 48), normalised to [−1, 1] in BGR order, and the output classes are read with greedy CTC decoding: the best class at each step, repeats merged, blanks dropped, and the mean probability of what is kept as the score. This follows the recognition pre-processing and CTCLabelDecode of PaddleOCR (https://github.com/PaddlePaddle/PaddleOCR, Apache-2.0).
@@ -545,3 +618,64 @@ Default model of this task.
 
 Download size in bytes of every variant of this task's models, by model id and
 backend, in the registry's order of preference.
+
+## `sdk/ocr/tiles.js`
+
+A page longer than the detector takes (4000 pixels) read in pieces at its own resolution, instead of shrunk to fit: a long screenshot of 1080 × 11600 shrunk to 372 × 4000 has letters a third of their size. The page is cut across its long side into tiles of at most that length that share a band, each tile is read on its own, and every line is kept from the one tile where it sits furthest from a cut (the middle of the shared band), so a line cut by a tile's edge is never the one kept. Plain arithmetic on RGBA pixels.
+
+### `TILE_SIDE`
+
+Longest side of a tile: the detector's own limit.
+
+### `OVERLAP_SHARE`
+
+Share of a tile kept in common with the next (at least MIN_OVERLAP pixels).
+
+### `MIN_OVERLAP`
+
+Fewest pixels two tiles share: a line taller than half of it could be cut in both.
+
+### `planTiles(width, height, { tile = TILE_SIDE, overlap } = {})`
+
+Where to cut a page: spans along its long side, each at most `tile` long,
+consecutive ones sharing at least `overlap` pixels, spread evenly. A page
+that fits gives one span.
+
+| Parameter | Type | |
+|---|---|---|
+| `width` | `number` |  |
+| `height` | `number` |  |
+| `[opts]` | `{ tile?: number, overlap?: number }` |  |
+
+Returns `{ axis: 'y'\|'x', spans: [number, number][], cuts: number[] }`: `axis` the long side; `cuts[i]` the boundary between span i and i + 1 (the middle of what they share)
+
+### `cropRgba(img, x0, y0, w, h)`
+
+A rectangle of RGBA pixels, copied.
+
+| Parameter | Type | |
+|---|---|---|
+| `img` | `{ width: number, height: number, data: Uint8ClampedArray\|Uint8Array }` |  |
+| `x0` | `number` |  |
+| `y0` | `number` |  |
+| `w` | `number` |  |
+| `h` | `number` |  |
+
+### `tileOf(img, plan, i)`
+
+The tile of span `i` of a plan.
+
+### `keepsLine(line, plan, i)`
+
+Whether a line read in tile `i` is the one to keep: its centre along the
+long side lies between the cuts on either side of that tile.
+
+| Parameter | Type | |
+|---|---|---|
+| `line` | `{ points: number[][] }` | its points already in the page's pixels |
+| `plan` | `{ axis: 'y'\|'x', cuts: number[] }` |  |
+| `i` | `number` |  |
+
+### `shiftPoints(points, plan, i)`
+
+Move points read in a tile to the page: add the tile's start along the long side.
