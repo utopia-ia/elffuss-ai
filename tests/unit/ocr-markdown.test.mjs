@@ -108,3 +108,21 @@ test('reading plan: pages up to the detector\'s side in one piece; longer ones i
   const big = readingPlan(3000, 15000);
   assert.ok(big.tiled && big.maxSide < 15000 && (big.maxSide * big.maxSide * 3000 / 15000) <= 24e6 + 1, JSON.stringify(big));
 });
+
+test('estimate: fits without WebGPU (WebAssembly), says what it downloads and what the store still lacks', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { Ocr } = await import('../../sdk/ocr/index.js');
+  const { variantFiles, getModel } = await import('../../sdk/core/registry.js');
+  const registry = JSON.parse(readFileSync(new URL('../../registry/tasks.json', import.meta.url), 'utf8'));
+  const all = await Ocr.estimate({ registry });
+  assert.equal(all.fits, true);
+  assert.equal(all.device, 'wasm', 'no WebGPU here: the WebAssembly variant');
+  const files = variantFiles(getModel(registry, 'ocr/pp-ocrv6-small'), getModel(registry, 'ocr/pp-ocrv6-small').devices.wasm[0]);
+  assert.equal(all.downloadBytes, files.reduce((s, f) => s + f.size, 0));
+  assert.equal(all.missingBytes, all.downloadBytes, 'without a store, everything is missing');
+  const det = files.find(f => /det/.test(f.url) && /\.onnx$/.test(f.url));
+  const some = await Ocr.estimate({ registry, store: { has: async (url) => url === det.url } });
+  assert.equal(some.missingBytes, all.downloadBytes - det.size);
+  const broken = await Ocr.estimate({ registry, store: { has: async () => { throw new Error('down'); } } });
+  assert.equal(broken.missingBytes, all.downloadBytes, 'a store that does not answer counts everything');
+});

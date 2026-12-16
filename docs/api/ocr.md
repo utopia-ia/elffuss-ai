@@ -328,6 +328,10 @@ The page text (rows top to bottom, a row's lines joined with a space), the lines
 
 `maxSide` scales a larger input down before reading it, in one piece (at most 4000, the detector's limit; boxes are still given in the input's pixels); `minScore` drops lines the recogniser is less sure of (0.5 by default); `orient: false` reads the page only as it is given; `tiles: false` reads a long page shrunk to 4000 in one piece, as `maxSide: 4000` does.
 
+### `estimate({ store, registry, model } = {}, device = 'auto')`
+
+See `Ocr.estimate`.
+
 ### `ocr`
 
 Read one image: load, run once, dispose. Options of the task (`device`,

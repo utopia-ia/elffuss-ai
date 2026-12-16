@@ -15,6 +15,9 @@
 //   await reader.dispose();
 
 import { Task, oneShot } from '../core/task.js';
+import { loadRegistry, getModel, defaultModelId, variantFiles } from '../core/registry.js';
+import { probeWebGPU, chooseVariant } from '../core/device.js';
+import { toAiError } from '../core/errors.js';
 
 /**
  * @typedef {{ xmin: number, ymin: number, xmax: number, ymax: number }} OcrBox
@@ -55,6 +58,39 @@ export class Ocr extends Task {
   constructor(options) {
     super({ task: 'ocr', workerUrl: new URL('./worker.js', import.meta.url), impl: () => import('./impl.js') }, options);
   }
+
+  /**
+   * Before anything is downloaded: can this browser run it, and how much it downloads. `missingBytes` is what the
+   * store still lacks (the whole download without a store to ask). It runs on WebGPU and on WebAssembly, so a
+   * browser without WebGPU fits too.
+   * @param {{ store?: { has(url: string, bytes: number): Promise<boolean> }, registry?: object, model?: string }} [opts]
+   * @param {'auto'|'webgpu'|'wasm'} [device]
+   */
+  static async estimate(opts = {}, device = 'auto') {
+    return estimate(opts, device);
+  }
+}
+
+/** See `Ocr.estimate`. */
+export async function estimate({ store, registry, model } = {}, device = 'auto') {
+  const reg = registry || await loadRegistry();
+  const m = getModel(reg, model || defaultModelId(reg, 'ocr'));
+  const probe = await probeWebGPU();
+  let choice;
+  try { choice = chooseVariant(m, device, probe); } catch (err) {
+    const all = Object.values(m.devices).flat().map((v) => v.bytes);
+    return { fits: false, reason: toAiError(err).code, device: null, downloadBytes: Math.min(...all), missingBytes: Math.min(...all) };
+  }
+  const files = variantFiles(m, choice.variant);
+  const downloadBytes = files.reduce((s, f) => s + f.size, 0);
+  let missingBytes = downloadBytes;
+  if (store) {
+    try {
+      const has = await Promise.all(files.map((f) => store.has(f.url, f.size)));
+      missingBytes = files.reduce((s, f, i) => s + (has[i] ? 0 : f.size), 0);
+    } catch { /* the store did not answer: count everything */ }
+  }
+  return { fits: true, reason: null, device: choice.device, downloadBytes, missingBytes };
 }
 
 /**
