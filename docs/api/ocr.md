@@ -96,7 +96,7 @@ Turn an RGB strip a quarter to the left (numpy's rot90 with k = 1).
 
 Text detection around the PP-OCR DB detector: the resize of the input (sides in multiples of 32, the shortest brought up to a minimum, the longest kept under the model's limit), the normalised BGR tensor, and the post-processing of its probability map into quadrilaterals. The post-processing follows the DB post-processing of PaddleOCR (https://github.com/PaddlePaddle/PaddleOCR, Apache-2.0): threshold, connected regions, minimum-area rectangle, mean probability inside it, expansion by area × ratio / perimeter, and scaling back to the image. Everything here is plain arithmetic on typed arrays.
 
-### `detInputSize(width, height, { limitSideLen, maxSideLimit, multiple })`
+### `detInputSize(width, height, { limitSideLen, maxSideLimit, multiple, maxPixels = 0 })`
 
 Size of the detector input for an image.
 
@@ -104,7 +104,7 @@ Size of the detector input for an image.
 |---|---|---|
 | `width` | `number` |  |
 | `height` | `number` |  |
-| `cfg` | `{ limitSideLen: number, maxSideLimit: number, multiple: number }` |  |
+| `cfg` | `{ limitSideLen: number, maxSideLimit: number, multiple: number, maxPixels?: number }` | `maxPixels`: at most this many pixels of input (0: no budget) |
 
 Returns `{ width: number, height: number }`.
 
@@ -263,19 +263,31 @@ Below this mean score of a page's characters, its result says it was read with l
 A page longer than MAX_SIDE is read in tiles at its own resolution (tiles.js), up to this long side and this many
 pixels (a long screenshot, a scroll of a letter): past them it is brought down to fit, never below MAX_SIDE.
 
+### `LONG_PAGE`
+
+A page at least this many times longer than wide is cut into tiles when its detector input is over budget.
+
+### `tileLength(short, maxDetPixels, det = DET_SIZES)`
+
+The longest tile (along the long side, from TILE_SIDE down in steps of 64) whose detector input fits `maxDetPixels`
+for a page `short` pixels across.
+
 ### `readingPlan(width, height, opts = {})`
 
-How to read an input of `width` × `height`: the long side to decode it at and whether in tiles. A caller's
-`maxSide`, or `tiles: false`, reads it in one piece as before; so does a page whose short side is over MAX_SIDE
-(the detector would shrink each tile anyway).
+How to read an input of `width` × `height`: the long side to decode it at, whether in tiles, and how long a tile.
+A caller's `maxSide`, or `tiles: false`, reads it in one piece as before; so does a page whose short side is over
+MAX_SIDE, and any page that is not long (at least LONG_PAGE times longer than wide): a photo is read in one piece.
+With `maxDetPixels` (a budget for the detector's input, which is what fills a phone's memory), a long page over
+budget is cut into shorter tiles; any other page over budget is read in one piece with a smaller detector input
+(its lines are still cut from the picture at full size).
 
 | Parameter | Type | |
 |---|---|---|
 | `width` | `number` |  |
 | `height` | `number` |  |
-| `[opts]` | `{ maxSide?: number, tiles?: boolean }` |  |
+| `[opts]` | `{ maxSide?: number, tiles?: boolean, maxDetPixels?: number }` |  |
 
-Returns `{ maxSide: number, tiled: boolean }`.
+Returns `{ maxSide: number, tiled: boolean, tile?: number }`.
 
 ### `load(ctx)`
 
@@ -289,7 +301,7 @@ Returns `{ maxSide: number, tiled: boolean }`.
 |---|---|---|
 | `state` | `{ ort: any, det: any, rec: any, cfg: object, vocab: string[] }` |  |
 | `input` | `Blob\|ImageBitmap\|ImageData` |  |
-| `opts` | `{ maxSide?: number, minScore?: number, orient?: boolean, tiles?: boolean, test?: { failRun?: boolean } \| null }` |  |
+| `opts` | `{ maxSide?: number, minScore?: number, orient?: boolean, tiles?: boolean, maxDetPixels?: number, test?: { failRun?: boolean } \| null }` |  |
 | `ctx` | `import('../core/task-runtime.js').TaskContext` |  |
 
 ## `sdk/ocr/index.js`
