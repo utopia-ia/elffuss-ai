@@ -126,3 +126,28 @@ test('estimate: fits without WebGPU (WebAssembly), says what it downloads and wh
   const broken = await Ocr.estimate({ registry, store: { has: async () => { throw new Error('down'); } } });
   assert.equal(broken.missingBytes, all.downloadBytes, 'a store that does not answer counts everything');
 });
+
+test('detector budget: the input comes down to it, both sides alike, in multiples of 32', async () => {
+  const { detInputSize } = await import('../../sdk/ocr/det.js');
+  const cfg = { limitSideLen: 736, maxSideLimit: 4000, multiple: 32 };
+  assert.deepEqual(detInputSize(1080, 4000, cfg), { width: 1088, height: 4000 }, 'without a budget, as before');
+  const s = detInputSize(1080, 4000, { ...cfg, maxPixels: 2.4e6 });
+  assert.ok(s.width * s.height <= 2.4e6 && s.width % 32 === 0 && s.height % 32 === 0, JSON.stringify(s));
+  assert.ok(Math.abs(s.width / s.height - 1080 / 4000) < 0.02, 'the shape is kept');
+  assert.deepEqual(detInputSize(377, 2700, { ...cfg, maxPixels: 2.4e6 }), detInputSize(377, 2700, cfg), 'a page within the budget is not touched');
+  const photo = detInputSize(4000, 3000, { ...cfg, maxPixels: 2.4e6 });
+  assert.ok(photo.width * photo.height <= 2.4e6 && photo.width > photo.height, JSON.stringify(photo));
+});
+
+test('reading plan with a detector budget (a phone): long pages in shorter tiles, photos in one piece, the letter as before', async () => {
+  const { readingPlan, tileLength } = await import('../../sdk/ocr/impl.js');
+  const B = { maxDetPixels: 2.4e6 };
+  assert.deepEqual(readingPlan(377, 2700, B), { maxSide: MAX_SIDE, tiled: false }, 'the letter fits the budget in one piece');
+  const shot = readingPlan(1080, 11600, B);
+  assert.ok(shot.tiled && shot.maxSide === 11600 && shot.tile < 4000 && shot.tile === tileLength(1080, 2.4e6), JSON.stringify(shot));
+  assert.ok(readingPlan(1080, 3500, B).tiled, 'a long page under 4000 but over budget is cut too');
+  assert.deepEqual(readingPlan(1080, 3500), { maxSide: MAX_SIDE, tiled: false }, '…and is not without a budget');
+  assert.deepEqual(readingPlan(3024, 4032, B), { maxSide: MAX_SIDE, tiled: false }, 'a camera photo is read in one piece');
+  assert.deepEqual(readingPlan(3024, 4032), { maxSide: MAX_SIDE, tiled: false }, '…also without a budget (it was cut in two before)');
+  assert.ok(tileLength(1080, 2.4e6) >= 1024 && 1088 * tileLength(1080, 2.4e6) <= 2.4e6 * 1.02, String(tileLength(1080, 2.4e6)));
+});

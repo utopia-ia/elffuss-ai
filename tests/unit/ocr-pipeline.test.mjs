@@ -241,6 +241,26 @@ test('task: a page longer than 4000 is read in tiles at its own size; the result
   await impl.dispose(state);
 });
 
+test('task: with a detector budget, no detector input is over it, and the long page is still read whole', async () => {
+  const impl = await import('../../sdk/ocr/impl.js');
+  const { ctx, det } = fakeContext();
+  const sizes = [];
+  const run0 = det.run.bind(det);
+  det.run = async (feeds) => { const [, , h, w] = feeds.x.dims; sizes.push(w * h); return run0(feeds); };
+  const state = await impl.load(ctx);
+  const p = tallPage(800, 9000, TALL_BARS);
+  const out = await impl.run(state, new ImageData(p.data, p.width, p.height), { maxDetPixels: 1.5e6 }, ctx);
+  assert.equal(out.value.text, 'hola mundo\nsí\nhola mundo\nsí');
+  assert.ok(out.value.tiles > 3, `more, shorter tiles (${out.value.tiles})`);
+  assert.ok(sizes.length > 0 && sizes.every((n) => n <= 1.5e6), JSON.stringify(sizes));
+  sizes.length = 0;
+  const wide = page(3200, 2400);
+  const one = await impl.run(state, new ImageData(wide.data, wide.width, wide.height), { maxDetPixels: 1.5e6 }, ctx);
+  assert.equal(one.value.tiles, 1, 'a page of ordinary shape in one piece');
+  assert.ok(sizes.every((n) => n <= 1.5e6), JSON.stringify(sizes));
+  await impl.dispose(state);
+});
+
 test('task: a recogniser that does not fit, a failed load, a failed run, a bad option', async () => {
   const impl = await import('../../sdk/ocr/impl.js');
   await assert.rejects(impl.load(fakeContext({ classes: 7 }).ctx), e => e.code === 'model-mismatch');
